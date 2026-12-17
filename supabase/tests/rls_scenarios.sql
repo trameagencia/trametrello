@@ -71,3 +71,8 @@ select title, completed_at is not null as concluido from cards order by title;
 insert into checklist_items (card_id, title, parent_id) values ('d0000000-0000-0000-0000-000000000001','Sub-peça','e0000000-0000-0000-0000-000000000001');
 update cards set archived_at = now() where id = 'd0000000-0000-0000-0000-000000000002';
 select title, archived_at is not null as arquivado from cards order by title;
+\echo '--- 0004: numeração por cliente'
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000002';
+insert into cards (board_id, column_id, title) select board_id, id, 'Novo cartão' from columns where id = 'c0000000-0000-0000-0000-000000000001';
+update cards set number = 99, title = 'Novo título' where title = 'Novo cartão';
+select board_id, number, title from cards order by board_id, number;

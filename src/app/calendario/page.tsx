@@ -1,10 +1,11 @@
 import { NavLink, TopBar } from "@/components/TopBar";
 import { CalendarView, type CalendarEvent } from "@/components/CalendarView";
 import { requireProfile } from "@/lib/supabase/server";
-import type { Board } from "@/lib/types";
+import { cardNumber, type Board } from "@/lib/types";
 
 type CardRow = {
   id: string;
+  number: number;
   title: string;
   board_id: string;
   start_date: string | null;
@@ -18,7 +19,7 @@ type ItemRow = {
   due_date: string;
   done: boolean;
   card_id: string;
-  cards: { title: string; board_id: string };
+  cards: { number: number; title: string; board_id: string };
 };
 
 export default async function CalendarPage({ searchParams }: PageProps<"/calendario">) {
@@ -30,19 +31,19 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
     supabase.from("boards").select("*").order("name"),
     supabase
       .from("cards")
-      .select("id, title, board_id, start_date, due_date, completed_at")
+      .select("id, number, title, board_id, start_date, due_date, completed_at")
       .is("archived_at", null)
       .or("start_date.not.is.null,due_date.not.is.null"),
     supabase
       .from("checklist_items")
-      .select("id, title, due_date, done, card_id, cards!inner(title, board_id, archived_at)")
+      .select("id, title, due_date, done, card_id, cards!inner(number, title, board_id, archived_at)")
       .not("due_date", "is", null)
       .is("cards.archived_at", null),
   ]);
 
   const events: CalendarEvent[] = [];
   for (const c of (cards ?? []) as CardRow[]) {
-    const base = { cardId: c.id, boardId: c.board_id, title: c.title, done: !!c.completed_at };
+    const base = { cardId: c.id, boardId: c.board_id, title: `${cardNumber(c.number)} ${c.title}`, done: !!c.completed_at };
     if (c.start_date) events.push({ ...base, id: `s-${c.id}`, date: c.start_date, kind: "start" });
     if (c.due_date) events.push({ ...base, id: `d-${c.id}`, date: c.due_date, kind: "due" });
   }
@@ -52,7 +53,7 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
       date: i.due_date,
       kind: "piece",
       title: i.title,
-      cardTitle: i.cards.title,
+      cardTitle: `${cardNumber(i.cards.number)} ${i.cards.title}`,
       cardId: i.card_id,
       boardId: i.cards.board_id,
       done: i.done,

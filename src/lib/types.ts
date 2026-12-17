@@ -27,6 +27,8 @@ export type Card = {
   id: string;
   board_id: string;
   column_id: string;
+  /** Número sequencial do cartão dentro do quadro (cliente), dado pelo banco. */
+  number: number;
   title: string;
   description: string;
   position: number;
@@ -102,6 +104,11 @@ export function permissionsFor(isAdmin: boolean, member?: { kind: MemberKind; ac
 export function displayName(p?: Pick<Profile, "email" | "full_name"> | null) {
   if (!p) return "Alguém";
   return p.full_name || p.email.split("@")[0];
+}
+
+/** Número da comunicação para exibir, ex.: 7 → "#007". */
+export function cardNumber(n?: number | null) {
+  return n ? `#${String(n).padStart(3, "0")}` : "";
 }
 
 /** Posição entre dois vizinhos, para reordenar sem renumerar tudo. */

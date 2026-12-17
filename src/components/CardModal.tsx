@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
+  cardNumber,
   displayName,
   positionBetween,
   type Attachment,
@@ -144,6 +145,7 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
             />
           </span>
           <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-semibold text-ink-3 tabular-nums">Comunicação {cardNumber(card.number)}</div>
             <EditableText
               value={card.title}
               disabled={!canEdit}
