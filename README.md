@@ -22,7 +22,7 @@ Stack: Next.js 16 + TypeScript + Tailwind, Supabase (Postgres, Auth, Storage, Re
 
 ## Colocar no ar
 
-1. **Supabase:** crie um projeto em [supabase.com](https://supabase.com). Em *SQL Editor*, cole e rode o arquivo `supabase/migrations/0001_init.sql`.
+1. **Supabase:** crie um projeto em [supabase.com](https://supabase.com). Em *SQL Editor*, cole e rode, em ordem, os arquivos de `supabase/migrations/` (0001, 0002, …).
    (Ou, com a CLI: `npx supabase link --project-ref SEU_REF && npx supabase db push`.)
 2. **Supabase > Authentication > URL Configuration:** em *Site URL* coloque o endereço do sistema (ex.: `https://app.trameagencia.com.br`) e em *Redirect URLs* adicione `https://app.trameagencia.com.br/auth/callback` (e o endereço `*.vercel.app` enquanto testar).
 3. **Vercel:** importe o repositório `trameagencia/trametrello` e configure as variáveis do `.env.example`:

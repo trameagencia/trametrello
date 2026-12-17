@@ -20,6 +20,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { createClient } from "@/lib/supabase/client";
 import {
+  cardNumber,
   positionBetween,
   type Board,
   type CardSummary,
@@ -538,7 +539,10 @@ function CardTile({
             label={completed ? "Marcar como não concluído" : "Marcar como concluído"}
           />
         </span>
-        <p className={`min-w-0 flex-1 leading-snug ${completed ? "text-ink-2" : "text-ink"}`}>{card.title}</p>
+        <p className={`min-w-0 flex-1 leading-snug ${completed ? "text-ink-2" : "text-ink"}`}>
+          <span className="mr-1.5 font-medium text-ink-3 tabular-nums">{cardNumber(card.number)}</span>
+          {card.title}
+        </p>
       </div>
       {(card.start_date || card.due_date || card.checklist_total > 0 || card.comment_count > 0 || card.attachment_count > 0 || card.assignee_ids.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-2">

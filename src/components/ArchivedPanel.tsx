@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { CardSummary, Permissions } from "@/lib/types";
+import { cardNumber, type CardSummary, type Permissions } from "@/lib/types";
 import { formatDateTime } from "./ui";
 
 type Props = {
@@ -56,7 +56,7 @@ export function ArchivedPanel({ boardId, permissions, onClose, onOpen, onChanged
     setCards(await fetchCards());
   }
 
-  const filtered = (cards ?? []).filter((c) => c.title.toLowerCase().includes(query.toLowerCase()));
+  const filtered = (cards ?? []).filter((c) => `${cardNumber(c.number)} ${c.title}`.toLowerCase().includes(query.toLowerCase()));
 
   return (
     <div className="fixed inset-0 z-40 flex justify-end bg-black/20 backdrop-blur-[2px]" onMouseDown={onClose}>
@@ -86,6 +86,7 @@ export function ArchivedPanel({ boardId, permissions, onClose, onOpen, onChanged
           {filtered.map((c) => (
             <li key={c.id} className="rounded-xl bg-white p-3 shadow-[0_1px_2px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.06)]">
               <button onClick={() => onOpen(c)} className="block w-full text-left text-sm font-medium text-ink hover:underline">
+                <span className="mr-1.5 text-ink-3 tabular-nums">{cardNumber(c.number)}</span>
                 {c.title}
               </button>
               <div className="mt-1 text-xs text-ink-3">Arquivado em {formatDateTime(c.archived_at!)}</div>
