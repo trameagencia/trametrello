@@ -37,6 +37,10 @@ export type Card = {
   /** Deadline final do cliente. */
   due_date: string | null;
   labels: string[];
+  /** Links do cartão: texto (copy), arte e um link livre. */
+  text_link: string | null;
+  art_link: string | null;
+  open_link: string | null;
   archived_at: string | null;
   completed_at: string | null;
 };
@@ -67,17 +71,50 @@ export type Comment = {
   body: string;
   mentions: string[];
   created_at: string;
+  edited_at: string | null;
 };
 
 export type Attachment = {
   id: string;
   card_id: string;
   checklist_item_id: string | null;
+  /** Imagem colada num comentário: aparece só no comentário. */
+  comment_id: string | null;
   storage_path: string;
   name: string;
   size_bytes: number | null;
   mime_type: string | null;
   uploaded_by: string | null;
+  created_at: string;
+};
+
+/** Etiqueta padrão (a mesma para todos os quadros). */
+export type Label = {
+  id: string;
+  name: string;
+  color: string;
+  position: number;
+};
+
+/** Um evento do histórico do cartão. */
+export type Activity = {
+  id: string;
+  card_id: string;
+  actor_id: string | null;
+  kind: string;
+  data: Record<string, unknown>;
+  team_only: boolean;
+  created_at: string;
+};
+
+export type Notification = {
+  id: string;
+  actor_id: string | null;
+  board_id: string | null;
+  card_id: string | null;
+  kind: string;
+  data: Record<string, unknown>;
+  read_at: string | null;
   created_at: string;
 };
 

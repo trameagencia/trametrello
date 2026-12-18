@@ -5,6 +5,12 @@ import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { buttonPrimary, inputBase } from "@/components/ui";
 
+/** Repassa o destino (?next=/b/...) para o link do e-mail. */
+function nextParam() {
+  const next = new URLSearchParams(window.location.search).get("next");
+  return next && next.startsWith("/") && !next.startsWith("//") ? `?next=${encodeURIComponent(next)}` : "";
+}
+
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -15,7 +21,7 @@ export default function LoginPage() {
     const supabase = createClient();
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+      options: { emailRedirectTo: `${window.location.origin}/auth/callback${nextParam()}` },
     });
     setStatus(error ? "error" : "sent");
   }

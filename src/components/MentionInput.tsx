@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { displayName, type Member } from "@/lib/types";
 import { Avatar } from "./ui";
 
@@ -14,11 +14,41 @@ type Props = {
   autoFocus?: boolean;
   onBlur?: () => void;
   onSubmit?: () => void;
+  /** Cresce com o texto, como no Trello. */
+  autoGrow?: boolean;
+  onPaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
+  onDrop?: (e: React.DragEvent<HTMLTextAreaElement>) => void;
 };
 
 /** Caixa de texto que sugere membros ao digitar @. */
-export function MentionInput({ value, onChange, members, placeholder, rows = 3, className, autoFocus, onBlur, onSubmit }: Props) {
+export function MentionInput({
+  value,
+  onChange,
+  members,
+  placeholder,
+  rows = 3,
+  className,
+  autoFocus,
+  onBlur,
+  onSubmit,
+  autoGrow,
+  onPaste,
+  onDrop,
+}: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  // Ao abrir para editar, o cursor vai para o fim do texto.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (autoFocus && el) el.setSelectionRange(el.value.length, el.value.length);
+  }, [autoFocus]);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!autoGrow || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [autoGrow, value]);
   const [query, setQuery] = useState<{ start: number; text: string } | null>(null);
   const [active, setActive] = useState(0);
 
@@ -63,6 +93,8 @@ export function MentionInput({ value, onChange, members, placeholder, rows = 3, 
         rows={rows}
         autoFocus={autoFocus}
         placeholder={placeholder}
+        onPaste={onPaste}
+        onDrop={onDrop}
         onChange={(e) => {
           onChange(e.target.value);
           detect(e.target.value, e.target.selectionStart);

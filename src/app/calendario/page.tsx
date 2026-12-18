@@ -27,7 +27,7 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
   const { supabase, profile } = await requireProfile();
 
   // As regras do banco já escondem do cliente os cartões das colunas só da equipe.
-  const [{ data: boards }, { data: cards }, { data: items }] = await Promise.all([
+  const [{ data: boards }, { data: cards }, { data: items }, { data: memberships }] = await Promise.all([
     supabase.from("boards").select("*").order("name"),
     supabase
       .from("cards")
@@ -39,12 +39,16 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
       .select("id, title, due_date, done, card_id, cards!inner(number, title, board_id, archived_at)")
       .not("due_date", "is", null)
       .is("cards.archived_at", null),
+    supabase.from("board_members").select("board_id, kind").eq("user_id", profile.id),
   ]);
+  // Data de criação é só da equipe: cliente não vê no calendário.
+  const teamBoards = new Set((memberships ?? []).filter((m) => m.kind === "team").map((m) => m.board_id as string));
+  const seesStart = (boardId: string) => profile.is_admin || teamBoards.has(boardId);
 
   const events: CalendarEvent[] = [];
   for (const c of (cards ?? []) as CardRow[]) {
     const base = { cardId: c.id, boardId: c.board_id, title: `${cardNumber(c.number)} ${c.title}`, done: !!c.completed_at };
-    if (c.start_date) events.push({ ...base, id: `s-${c.id}`, date: c.start_date, kind: "start" });
+    if (c.start_date && seesStart(c.board_id)) events.push({ ...base, id: `s-${c.id}`, date: c.start_date, kind: "start" });
     if (c.due_date) events.push({ ...base, id: `d-${c.id}`, date: c.due_date, kind: "due" });
   }
   for (const i of (items ?? []) as unknown as ItemRow[]) {
@@ -70,6 +74,7 @@ export default async function CalendarPage({ searchParams }: PageProps<"/calenda
         boards={(boards ?? []) as Board[]}
         events={events}
         initialBoardId={typeof quadro === "string" ? quadro : null}
+        showStart={profile.is_admin || teamBoards.size > 0}
       />
     </div>
   );

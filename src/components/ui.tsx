@@ -29,7 +29,35 @@ export const buttonDanger =
 export const inputBase =
   "rounded-xl border border-line bg-white px-3 py-2 text-[15px] text-ink outline-none transition placeholder:text-ink-3 focus:border-accent focus:ring-4 focus:ring-accent/15";
 
-export function LabelChip({ label, onRemove }: { label: string; onRemove?: () => void }) {
+/** Cores que a equipe pode escolher para as etiquetas (paleta do Trello). */
+export const LABEL_COLORS = [
+  "#4bce97", "#94c748", "#f5cd47", "#fea362", "#f87168", "#9f8fef", "#e774bb",
+  "#579dff", "#0c66e4", "#6cc3e0", "#1f845a", "#c9372c", "#8590a2", "#44546f",
+];
+
+/** Texto escuro ou branco, o que tiver mais contraste com a cor de fundo. */
+export function textOn(hex: string) {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#172b4d" : "#ffffff";
+}
+
+export function LabelChip({ label, color, onRemove }: { label: string; color?: string; onRemove?: () => void }) {
+  if (color) {
+    return (
+      <span
+        style={{ backgroundColor: color, color: textOn(color) }}
+        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold tracking-wide"
+      >
+        {label}
+        {onRemove && (
+          <button onClick={onRemove} className="opacity-70 hover:opacity-100" aria-label={`Remover ${label}`}>
+            ×
+          </button>
+        )}
+      </span>
+    );
+  }
   return (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -140,6 +168,33 @@ export function MentionText({ text, members }: { text: string; members: Member[]
   );
 }
 
+const URL_RE = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+
+/** Texto com links clicáveis e @menções destacadas (descrição e comentários). */
+export function RichText({ text, members }: { text: string; members: Member[] }) {
+  const parts = text.split(URL_RE);
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <a
+            key={i}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="break-all text-accent underline decoration-accent/30 underline-offset-2 hover:decoration-accent"
+          >
+            {part}
+          </a>
+        ) : (
+          <MentionText key={i} text={part} members={members} />
+        ),
+      )}
+    </>
+  );
+}
+
 /** IDs dos membros mencionados com @Nome no texto. */
 export function mentionedIds(text: string, members: Member[]) {
   return members.filter((m) => text.includes(`@${displayName(m.profile)}`)).map((m) => m.user_id);
@@ -148,6 +203,12 @@ export function mentionedIds(text: string, members: Member[]) {
 export function formatDate(date: string) {
   const [y, m, d] = date.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }).replace(".", "");
+}
+
+/** Data por extenso com ano, ex.: "18 de dez. de 2026". */
+export function formatDateLong(date: string) {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString("pt-BR", { day: "2-digit", month: "short", year: "numeric" });
 }
 
 export function formatDateTime(iso: string) {

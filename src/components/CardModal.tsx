@@ -6,24 +6,29 @@ import {
   cardNumber,
   displayName,
   positionBetween,
+  type Activity,
   type Attachment,
   type CardSummary,
   type ChecklistItem,
   type Column,
   type Comment,
+  type Label,
   type Member,
   type Permissions,
 } from "@/lib/types";
+import { describeActivity } from "@/lib/activity";
 import { MentionInput } from "./MentionInput";
+import { LabelPicker } from "./LabelPicker";
 import {
   Avatar,
   CheckCircle,
   LabelChip,
   LockIcon,
-  MentionText,
+  RichText,
   buttonDanger,
   buttonPrimary,
   buttonSecondary,
+  formatDateLong,
   formatDate,
   formatDateTime,
   inputBase,
@@ -34,32 +39,69 @@ type Props = {
   card: CardSummary;
   columns: Column[];
   members: Member[];
+  labels: Label[];
   permissions: Permissions;
+  /** Equipe vendo como equipe: mostra o que é só da equipe (data de criação). */
+  showTeamInfo: boolean;
   currentUserId: string;
   onClose: () => void;
   onChanged: () => void;
+  onOpenCard: (id: string) => void;
 };
 
-export function CardModal({ card, columns, members, permissions, currentUserId, onClose, onChanged }: Props) {
+const SHOW_DETAILS_KEY = "trame:mostrar-detalhes";
+
+export function CardModal({
+  card,
+  columns,
+  members,
+  labels,
+  permissions,
+  showTeamInfo,
+  currentUserId,
+  onClose,
+  onChanged,
+  onOpenCard,
+}: Props) {
   const supabase = useMemo(() => createClient(), []);
   const [items, setItems] = useState<ChecklistItem[]>([]);
   const [comments, setComments] = useState<Comment[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
+  const [showDetails, setShowDetails] = useState(() =>
+    typeof window === "undefined" ? true : window.localStorage.getItem(SHOW_DETAILS_KEY) !== "0",
+  );
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { canEdit, canComment, isTeam } = permissions;
   const archived = !!card.archived_at;
   const completed = !!card.completed_at;
 
   const fetchDetails = useCallback(async () => {
-    const [i, c, a] = await Promise.all([
+    const [i, c, a, h] = await Promise.all([
       supabase.from("checklist_items").select("*").eq("card_id", card.id).order("position"),
       supabase.from("comments").select("*").eq("card_id", card.id).order("created_at"),
       supabase.from("attachments").select("*").eq("card_id", card.id).order("created_at"),
+      supabase.from("card_activity").select("*").eq("card_id", card.id).order("created_at"),
     ]);
+    const attachments = (a.data ?? []) as Attachment[];
+    // Imagens dos comentários: links temporários para mostrar a miniatura.
+    const images = attachments.filter((x) => x.comment_id);
+    const urls: Record<string, string> = {};
+    if (images.length) {
+      const { data } = await supabase.storage.from("attachments").createSignedUrls(
+        images.map((x) => x.storage_path),
+        60 * 60,
+      );
+      data?.forEach((d, idx) => d.signedUrl && (urls[images[idx].id] = d.signedUrl));
+    }
     return {
       items: (i.data ?? []) as ChecklistItem[],
       comments: (c.data ?? []) as Comment[],
-      attachments: (a.data ?? []) as Attachment[],
+      attachments,
+      activity: (h.data ?? []) as Activity[],
+      urls,
     };
   }, [supabase, card.id]);
 
@@ -67,6 +109,8 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
     setItems(d.items);
     setComments(d.comments);
     setAttachments(d.attachments);
+    setActivity(d.activity);
+    setImageUrls(d.urls);
   }, []);
 
   const load = useCallback(async () => apply(await fetchDetails()), [apply, fetchDetails]);
@@ -80,8 +124,24 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
     };
   }, [fetchDetails, apply, card]);
 
+  // Abrir o cartão marca como lidos os avisos dele.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    supabase
+      .from("notifications")
+      .update({ read_at: new Date().toISOString() })
+      .eq("card_id", card.id)
+      .eq("user_id", currentUserId)
+      .is("read_at", null)
+      .then(() => window.dispatchEvent(new Event("trame:notifications")));
+  }, [supabase, card.id, currentUserId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Esc dentro de um campo só sai do campo.
+      if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select")) return;
+      onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
@@ -113,13 +173,78 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
     );
   }
 
+  const labelColor = (name: string) => labels.find((l) => l.name === name)?.color;
+
+  // Comentários e histórico juntos, do mais novo para o mais antigo (como no Trello).
+  const timeline = [
+    ...comments.map((c) => ({ type: "comment" as const, at: c.created_at, item: c })),
+    ...(showDetails ? activity.map((a) => ({ type: "activity" as const, at: a.created_at, item: a })) : []),
+  ].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+
+  async function copyLink() {
+    const url = `${window.location.origin}/b/${card.board_id}?card=${card.id}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      window.prompt("Copie o link do cartão:", url);
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+
+  async function duplicate() {
+    const { data, error } = await supabase.rpc("duplicate_card", { p_card: card.id });
+    if (error) return setError(error.message);
+    onChanged();
+    if (data) onOpenCard(String(data));
+  }
+
+  async function addComment(body: string, images: File[]) {
+    const { data, error } = await supabase
+      .from("comments")
+      .insert({ card_id: card.id, author_id: currentUserId, body, mentions: mentionedIds(body, members) })
+      .select("id")
+      .single();
+    if (error || !data) {
+      setError(error?.message ?? "Não foi possível comentar");
+      return false;
+    }
+    for (const file of images) {
+      const path = `${card.board_id}/${card.id}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
+      const up = await supabase.storage.from("attachments").upload(path, file, { contentType: file.type });
+      if (up.error) {
+        setError(up.error.message);
+        continue;
+      }
+      await supabase.from("attachments").insert({
+        card_id: card.id,
+        comment_id: data.id,
+        storage_path: path,
+        name: file.name,
+        size_bytes: file.size,
+        mime_type: file.type || null,
+        uploaded_by: currentUserId,
+      });
+    }
+    await load();
+    onChanged();
+    return true;
+  }
+
+  async function deleteComment(c: Comment) {
+    if (!confirm("Apagar este comentário?")) return;
+    const files = attachments.filter((a) => a.comment_id === c.id).map((a) => a.storage_path);
+    if (files.length) await supabase.storage.from("attachments").remove(files);
+    await run(supabase.from("comments").delete().eq("id", c.id));
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/25 p-3 backdrop-blur-sm sm:p-10"
       onMouseDown={onClose}
     >
       <div
-        className="animate-sheet w-full max-w-3xl overflow-hidden rounded-3xl bg-white shadow-[0_24px_80px_rgba(0,0,0,0.25)]"
+        className="animate-sheet w-full max-w-4xl overflow-hidden rounded-3xl bg-white shadow-[0_24px_80px_rgba(0,0,0,0.25)]"
         onMouseDown={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal
@@ -178,6 +303,13 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
               )}
             </div>
           </div>
+          <button
+            onClick={copyLink}
+            className="rounded-full px-3 py-1.5 text-sm text-ink-2 transition hover:bg-black/5 hover:text-ink"
+            title="Copiar o link deste cartão para compartilhar"
+          >
+            {copied ? "Link copiado ✓" : "🔗 Copiar link"}
+          </button>
           <button onClick={onClose} className="rounded-full p-2 text-ink-2 transition hover:bg-black/5 hover:text-ink" aria-label="Fechar">
             <svg width="14" height="14" viewBox="0 0 14 14" stroke="currentColor" strokeWidth="2" aria-hidden>
               <path d="M2 2l10 10M12 2L2 12" strokeLinecap="round" />
@@ -191,16 +323,31 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
           </p>
         )}
 
-        <div className="grid gap-8 px-6 pb-6 md:grid-cols-[1fr_210px]">
+        <div className="grid gap-8 px-6 pb-6 md:grid-cols-[1fr_220px]">
           <div className="min-w-0 space-y-7">
+            {card.labels.length > 0 && (
+              <div className="-mt-3 flex flex-wrap gap-1">
+                {card.labels.map((l) => (
+                  <LabelChip key={l} label={l} color={labelColor(l)} />
+                ))}
+              </div>
+            )}
+
             <Section title="Descrição">
-              {canEdit ? (
-                <DescriptionEditor value={card.description} members={members} onSave={(description) => updateCard({ description })} />
-              ) : (
-                <p className="text-[15px] leading-relaxed whitespace-pre-wrap text-ink">
-                  {card.description ? <MentionText text={card.description} members={members} /> : <span className="text-ink-3">Sem descrição.</span>}
-                </p>
-              )}
+              <DescriptionEditor
+                value={card.description}
+                members={members}
+                canEdit={canEdit}
+                onSave={(description) => updateCard({ description })}
+              />
+            </Section>
+
+            <Section title="Links">
+              <div className="space-y-2">
+                <LinkField label="Link do texto" value={card.text_link} canEdit={canEdit} onSave={(v) => updateCard({ text_link: v })} />
+                <LinkField label="Link da arte" value={card.art_link} canEdit={canEdit} onSave={(v) => updateCard({ art_link: v })} />
+                <LinkField label="Link aberto" value={card.open_link} canEdit={canEdit} onSave={(v) => updateCard({ open_link: v })} />
+              </div>
             </Section>
 
             <Section title="Peças a entregar" aside={items.length ? `${doneCount} de ${items.length}` : undefined}>
@@ -258,7 +405,7 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
             <Section title="Anexos">
               <ul className="space-y-1.5">
                 {attachments
-                  .filter((a) => !a.checklist_item_id)
+                  .filter((a) => !a.checklist_item_id && !a.comment_id)
                   .map((a) => (
                     <AttachmentRow
                       key={a.id}
@@ -272,45 +419,55 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
               {canComment && <UploadButton onFile={(f) => upload(f, null)} label="Anexar arquivo" />}
             </Section>
 
-            <Section title="Comentários">
-              {canComment && (
-                <CommentComposer
-                  members={members}
-                  onSubmit={(body) =>
-                    run(
-                      supabase.from("comments").insert({
-                        card_id: card.id,
-                        author_id: currentUserId,
-                        body,
-                        mentions: mentionedIds(body, members),
-                      }),
-                    )
-                  }
-                />
-              )}
+            <Section
+              title="Comentários e atividade"
+              action={
+                <button
+                  onClick={() => {
+                    const next = !showDetails;
+                    setShowDetails(next);
+                    window.localStorage.setItem(SHOW_DETAILS_KEY, next ? "1" : "0");
+                  }}
+                  className="rounded-full bg-black/[0.05] px-3 py-1 text-xs font-medium text-ink transition hover:bg-black/[0.09]"
+                >
+                  {showDetails ? "Ocultar detalhes" : "Mostrar detalhes"}
+                </button>
+              }
+            >
+              {canComment && <CommentComposer members={members} onSubmit={addComment} />}
               <ul className="mt-4 space-y-4">
-                {[...comments].reverse().map((c) => (
-                  <li key={c.id} className="flex gap-2.5">
-                    <Avatar profile={profileOf(c.author_id)} />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs text-ink-3">
-                        <strong className="font-semibold text-ink">{displayName(profileOf(c.author_id))}</strong>
-                        <span className="ml-1.5">{formatDateTime(c.created_at)}</span>
-                        {(c.author_id === currentUserId || isTeam) && (
-                          <button
-                            onClick={() => confirm("Apagar este comentário?") && run(supabase.from("comments").delete().eq("id", c.id))}
-                            className="ml-2 hover:text-[#d70015]"
-                          >
-                            Apagar
-                          </button>
+                {timeline.map((entry) =>
+                  entry.type === "comment" ? (
+                    <CommentItem
+                      key={entry.item.id}
+                      comment={entry.item}
+                      author={profileOf(entry.item.author_id)}
+                      members={members}
+                      images={attachments.filter((a) => a.comment_id === entry.item.id)}
+                      imageUrls={imageUrls}
+                      canEdit={entry.item.author_id === currentUserId}
+                      canDelete={entry.item.author_id === currentUserId || isTeam}
+                      onSave={(body) =>
+                        run(supabase.from("comments").update({ body, mentions: mentionedIds(body, members) }).eq("id", entry.item.id))
+                      }
+                      onDelete={() => deleteComment(entry.item)}
+                    />
+                  ) : (
+                    <li key={entry.item.id} className="flex items-start gap-2.5 text-sm">
+                      <Avatar profile={profileOf(entry.item.actor_id)} size="sm" />
+                      <div className="min-w-0 flex-1 pt-0.5 leading-snug text-ink-2">
+                        <strong className="font-semibold text-ink">{displayName(profileOf(entry.item.actor_id))}</strong>{" "}
+                        {describeActivity(entry.item)}
+                        {entry.item.team_only && (
+                          <span className="ml-1.5 inline-flex translate-y-px items-center gap-1 text-xs text-[#8a6d00]" title="O cliente não vê este registro">
+                            <LockIcon />
+                          </span>
                         )}
+                        <div className="text-xs text-ink-3">{formatDateTime(entry.item.created_at)}</div>
                       </div>
-                      <p className="mt-1 rounded-2xl rounded-tl-md bg-black/[0.04] px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap text-ink">
-                        <MentionText text={c.body} members={members} />
-                      </p>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  ),
+                )}
               </ul>
             </Section>
           </div>
@@ -353,13 +510,15 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
 
             <Section title="Datas">
               <div className="space-y-2">
-                <DateField
-                  label="Criação"
-                  hint="quando a equipe produz"
-                  value={card.start_date}
-                  disabled={!canEdit}
-                  onChange={(v) => updateCard({ start_date: v })}
-                />
+                {showTeamInfo && (
+                  <DateField
+                    label="Criação"
+                    hint="só a equipe vê"
+                    value={card.start_date}
+                    disabled={!canEdit}
+                    onChange={(v) => updateCard({ start_date: v })}
+                  />
+                )}
                 <DateField
                   label="Deadline do cliente"
                   value={card.due_date}
@@ -370,28 +529,38 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
             </Section>
 
             <Section title="Etiquetas">
-              <div className="flex flex-wrap gap-1">
-                {card.labels.map((l) => (
-                  <LabelChip
-                    key={l}
-                    label={l}
-                    onRemove={canEdit ? () => updateCard({ labels: card.labels.filter((x) => x !== l) }) : undefined}
-                  />
-                ))}
-              </div>
-              {canEdit && (
-                <AddInline
-                  placeholder="Instagram, Reels…"
-                  button="+"
-                  compact
-                  onAdd={(label) => !card.labels.includes(label) && updateCard({ labels: [...card.labels, label] })}
+              {canEdit ? (
+                <LabelPicker
+                  labels={labels}
+                  selected={card.labels}
+                  canManage={isTeam}
+                  onToggle={(name) =>
+                    updateCard({
+                      labels: card.labels.includes(name) ? card.labels.filter((x) => x !== name) : [...card.labels, name],
+                    })
+                  }
+                  onLabelsChanged={onChanged}
+                  onError={setError}
                 />
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {card.labels.length ? (
+                    card.labels.map((l) => <LabelChip key={l} label={l} color={labelColor(l)} />)
+                  ) : (
+                    <span className="text-ink-3">Nenhuma</span>
+                  )}
+                </div>
               )}
             </Section>
 
             {canEdit && (
               <Section title="Ações">
                 <div className="flex flex-col gap-2">
+                  {!archived && (
+                    <button onClick={duplicate} className={buttonSecondary}>
+                      Duplicar
+                    </button>
+                  )}
                   {archived ? (
                     <button onClick={() => updateCard({ archived_at: null })} className={buttonSecondary}>
                       Restaurar
@@ -427,8 +596,7 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
   );
 
   async function upload(file: File, checklistItemId: string | null) {
-    const safeName = file.name.normalize("NFD").replace(/[^\w.\-]+/g, "_");
-    const path = `${card.board_id}/${card.id}/${crypto.randomUUID()}-${safeName}`;
+    const path = `${card.board_id}/${card.id}/${crypto.randomUUID()}-${safeFileName(file.name)}`;
     const { error } = await supabase.storage.from("attachments").upload(path, file, { contentType: file.type });
     if (error) return setError(error.message);
     await run(
@@ -457,6 +625,66 @@ export function CardModal({ card, columns, members, permissions, currentUserId, 
   }
 }
 
+/** Nome de arquivo seguro para o Storage. */
+function safeFileName(name: string) {
+  return name.normalize("NFD").replace(/[^\w.\-]+/g, "_");
+}
+
+/** Ano com 4 dígitos e data que existe de verdade. */
+function isCompleteDate(v: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const year = Number(v.slice(0, 4));
+  return year >= 2000 && year <= 2099 && !Number.isNaN(Date.parse(v));
+}
+
+/**
+ * Campo de data que só salva quando a data está completa (ao sair do campo ou com Enter).
+ * Antes salvava a cada tecla: ao digitar o ano, o "0002" ia para o banco, a tela recarregava
+ * e o campo travava.
+ */
+export function DateInput({
+  value,
+  onChange,
+  className,
+  ariaLabel,
+}: {
+  value: string | null;
+  onChange: (v: string | null) => void;
+  className?: string;
+  ariaLabel?: string;
+}) {
+  const [draft, setDraft] = useState(value ?? "");
+  const [synced, setSynced] = useState(value);
+  const [focused, setFocused] = useState(false);
+  if (synced !== value) {
+    setSynced(value);
+    if (!focused) setDraft(value ?? "");
+  }
+  function commit() {
+    if (draft === (value ?? "")) return;
+    if (!draft) return onChange(null);
+    if (isCompleteDate(draft)) onChange(draft);
+    else setDraft(value ?? "");
+  }
+  return (
+    <input
+      type="date"
+      min="2000-01-01"
+      max="2099-12-31"
+      aria-label={ariaLabel}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+      className={className}
+    />
+  );
+}
+
 function DateField({
   label,
   hint,
@@ -477,45 +705,229 @@ function DateField({
         {hint && <span className="text-ink-3"> · {hint}</span>}
       </span>
       {disabled ? (
-        <span className="mt-0.5 block text-ink">{value ? formatDate(value) : "Sem data"}</span>
+        <span className="mt-0.5 block text-ink">{value ? formatDateLong(value) : "Sem data"}</span>
       ) : (
-        <input
-          type="date"
-          value={value ?? ""}
-          onChange={(e) => onChange(e.target.value || null)}
-          className="mt-0.5 w-full rounded-lg bg-black/[0.05] px-2 py-1.5 text-ink outline-none"
+        <DateInput
+          value={value}
+          onChange={onChange}
+          ariaLabel={label}
+          className="mt-0.5 w-full rounded-lg bg-black/[0.05] px-2 py-1.5 text-ink outline-none focus:ring-4 focus:ring-accent/15"
         />
       )}
     </label>
   );
 }
 
-function DescriptionEditor({ value, members, onSave }: { value: string; members: Member[]; onSave: (v: string) => void }) {
+/** Descrição no estilo do Trello: mostra o texto com links; clicar abre um editor que cresce com o texto. */
+function DescriptionEditor({
+  value,
+  members,
+  canEdit,
+  onSave,
+}: {
+  value: string;
+  members: Member[];
+  canEdit: boolean;
+  onSave: (v: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
-  const [synced, setSynced] = useState(value);
-  if (synced !== value) {
-    setSynced(value);
+
+  if (editing) {
+    const save = () => {
+      if (draft !== value) onSave(draft);
+      setEditing(false);
+    };
+    return (
+      <div>
+        <MentionInput
+          value={draft}
+          onChange={setDraft}
+          members={members}
+          rows={8}
+          autoFocus
+          autoGrow
+          onSubmit={save}
+          placeholder="Briefing, textos, referências, links… Use @ para mencionar alguém."
+          className={`${inputBase} max-h-[70vh] min-h-48 w-full resize-y overflow-y-auto leading-relaxed`}
+        />
+        <div className="mt-2 flex items-center gap-3">
+          <button onClick={save} className={`${buttonPrimary} py-1.5`}>
+            Salvar
+          </button>
+          <button
+            onClick={() => {
+              setDraft(value);
+              setEditing(false);
+            }}
+            className="text-sm text-ink-2 hover:text-ink"
+          >
+            Cancelar
+          </button>
+          <span className="ml-auto text-xs text-ink-3">⌘/Ctrl + Enter salva</span>
+        </div>
+      </div>
+    );
+  }
+
+  const open = () => {
+    if (!canEdit) return;
     setDraft(value);
+    setEditing(true);
+  };
+
+  if (!value) {
+    return canEdit ? (
+      <button
+        onClick={open}
+        className="block min-h-20 w-full rounded-xl bg-black/[0.04] px-3.5 py-3 text-left text-[15px] text-ink-3 transition hover:bg-black/[0.07]"
+      >
+        Adicione uma descrição mais detalhada…
+      </button>
+    ) : (
+      <p className="text-[15px] text-ink-3">Sem descrição.</p>
+    );
   }
   return (
-    <MentionInput
-      value={draft}
-      onChange={setDraft}
-      members={members}
-      rows={4}
-      placeholder="Adicione detalhes, briefing, links… Use @ para mencionar alguém."
-      onBlur={() => draft !== value && onSave(draft)}
-      className={`${inputBase} min-h-24 w-full resize-y leading-relaxed`}
-    />
+    <div
+      onClick={(e) => {
+        // Clicar num link abre o link; clicar no texto edita.
+        if ((e.target as HTMLElement).closest("a")) return;
+        open();
+      }}
+      className={`rounded-xl text-[15px] leading-relaxed break-words whitespace-pre-wrap text-ink ${
+        canEdit ? "-mx-2 cursor-text px-2 py-1 transition hover:bg-black/[0.03]" : ""
+      }`}
+      title={canEdit ? "Clique para editar" : undefined}
+    >
+      <RichText text={value} members={members} />
+    </div>
   );
 }
 
-function CommentComposer({ members, onSubmit }: { members: Member[]; onSubmit: (body: string) => void }) {
+/** Coloca https:// quando a pessoa cola só "drive.google.com/…". */
+function normalizeUrl(v: string) {
+  const t = v.trim();
+  if (!t) return null;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `https://${t}`;
+}
+
+function LinkField({
+  label,
+  value,
+  canEdit,
+  onSave,
+}: {
+  label: string;
+  value: string | null;
+  canEdit: boolean;
+  onSave: (v: string | null) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value ?? "");
+  const save = () => {
+    const next = normalizeUrl(draft);
+    if (next !== (value ?? null)) onSave(next);
+    setEditing(false);
+  };
+
+  return (
+    <div className="flex items-center gap-3 rounded-xl bg-black/[0.03] px-3 py-2 text-sm">
+      <span className="w-28 shrink-0 text-xs font-medium text-ink-2">{label}</span>
+      {editing ? (
+        <input
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key === "Escape") {
+              setDraft(value ?? "");
+              setEditing(false);
+            }
+          }}
+          placeholder="Cole o link aqui"
+          className="min-w-0 flex-1 rounded-lg bg-white px-2 py-1 outline-none ring-1 ring-line focus:ring-4 focus:ring-accent/15"
+        />
+      ) : value ? (
+        <a href={value} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 truncate text-accent hover:underline" title={value}>
+          {value.replace(/^https?:\/\//, "")}
+        </a>
+      ) : (
+        <span className="min-w-0 flex-1 text-ink-3">Sem link</span>
+      )}
+      {canEdit && !editing && (
+        <button
+          onClick={() => {
+            setDraft(value ?? "");
+            setEditing(true);
+          }}
+          className="shrink-0 text-xs font-medium text-ink-2 hover:text-ink"
+        >
+          {value ? "Editar" : "Adicionar"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Pega as imagens de um colar (Ctrl+V) ou de um arrastar e soltar. */
+function imagesFrom(list: DataTransferItemList | FileList | null | undefined) {
+  const files: File[] = [];
+  if (!list) return files;
+  for (const entry of Array.from(list as ArrayLike<DataTransferItem | File>)) {
+    const file = entry instanceof File ? entry : entry.kind === "file" ? entry.getAsFile() : null;
+    if (file && file.type.startsWith("image/")) files.push(file);
+  }
+  return files;
+}
+
+function ImagePreviews({ files, onRemove }: { files: File[]; onRemove: (i: number) => void }) {
+  const urls = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
+  useEffect(() => () => urls.forEach((u) => URL.revokeObjectURL(u)), [urls]);
+  if (!files.length) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-2">
+      {urls.map((u, i) => (
+        <span key={u} className="relative">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={u} alt="" className="h-20 w-20 rounded-lg object-cover ring-1 ring-black/10" />
+          <button
+            onClick={() => onRemove(i)}
+            className="absolute -top-1.5 -right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-ink text-xs text-white"
+            aria-label="Tirar imagem"
+          >
+            ×
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function CommentComposer({
+  members,
+  onSubmit,
+}: {
+  members: Member[];
+  onSubmit: (body: string, images: File[]) => Promise<boolean>;
+}) {
   const [text, setText] = useState("");
-  function submit() {
-    if (!text.trim()) return;
-    onSubmit(text.trim());
-    setText("");
+  const [images, setImages] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const addImages = (files: File[]) => files.length && setImages((prev) => [...prev, ...files]);
+
+  async function submit() {
+    if ((!text.trim() && !images.length) || busy) return;
+    setBusy(true);
+    const ok = await onSubmit(text.trim(), images);
+    setBusy(false);
+    if (ok) {
+      setText("");
+      setImages([]);
+    }
   }
   return (
     <div>
@@ -524,19 +936,158 @@ function CommentComposer({ members, onSubmit }: { members: Member[]; onSubmit: (
         onChange={setText}
         members={members}
         rows={2}
-        placeholder="Escreva um comentário… Use @ para mencionar."
+        autoGrow
+        placeholder="Escreva um comentário… Use @ para mencionar. Cole (Ctrl+V) ou arraste imagens."
         onSubmit={submit}
-        className={`${inputBase} w-full resize-y`}
+        onPaste={(e) => {
+          const files = imagesFrom(e.clipboardData?.items);
+          if (files.length) {
+            e.preventDefault();
+            addImages(files);
+          }
+        }}
+        onDrop={(e) => {
+          const files = imagesFrom(e.dataTransfer?.files);
+          if (files.length) {
+            e.preventDefault();
+            addImages(files);
+          }
+        }}
+        className={`${inputBase} max-h-[50vh] w-full resize-y`}
       />
-      {text.trim() && (
-        <div className="mt-2 flex items-center gap-3">
-          <button onClick={submit} className={`${buttonPrimary} py-1.5`}>
-            Comentar
+      <ImagePreviews files={images} onRemove={(i) => setImages((prev) => prev.filter((_, idx) => idx !== i))} />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          addImages(imagesFrom(e.target.files));
+          e.target.value = "";
+        }}
+      />
+      <div className="mt-2 flex items-center gap-3">
+        {(text.trim() || images.length > 0) && (
+          <button onClick={submit} disabled={busy} className={`${buttonPrimary} py-1.5`}>
+            {busy ? "Enviando…" : "Comentar"}
           </button>
-          <span className="text-xs text-ink-3">⌘ + Enter para enviar</span>
-        </div>
-      )}
+        )}
+        <button onClick={() => fileRef.current?.click()} className="text-sm text-ink-2 hover:text-ink">
+          🖼 Imagem
+        </button>
+        {text.trim() && <span className="text-xs text-ink-3">⌘/Ctrl + Enter para enviar</span>}
+      </div>
     </div>
+  );
+}
+
+function CommentItem({
+  comment,
+  author,
+  members,
+  images,
+  imageUrls,
+  canEdit,
+  canDelete,
+  onSave,
+  onDelete,
+}: {
+  comment: Comment;
+  author: Member["profile"] | undefined;
+  members: Member[];
+  images: Attachment[];
+  imageUrls: Record<string, string>;
+  canEdit: boolean;
+  canDelete: boolean;
+  onSave: (body: string) => void;
+  onDelete: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(comment.body);
+  const save = () => {
+    if (draft.trim() && draft.trim() !== comment.body) onSave(draft.trim());
+    setEditing(false);
+  };
+  return (
+    <li className="flex gap-2.5">
+      <Avatar profile={author} />
+      <div className="min-w-0 flex-1">
+        <div className="text-xs text-ink-3">
+          <strong className="font-semibold text-ink">{displayName(author)}</strong>
+          <span className="ml-1.5">{formatDateTime(comment.created_at)}</span>
+          {comment.edited_at && (
+            <span className="ml-1.5 italic" title={`Editado em ${formatDateTime(comment.edited_at)}`}>
+              (editado)
+            </span>
+          )}
+          {canEdit && !editing && (
+            <button
+              onClick={() => {
+                setDraft(comment.body);
+                setEditing(true);
+              }}
+              className="ml-2 hover:text-ink"
+            >
+              Editar
+            </button>
+          )}
+          {canDelete && !editing && (
+            <button onClick={onDelete} className="ml-2 hover:text-[#d70015]">
+              Apagar
+            </button>
+          )}
+        </div>
+        {editing ? (
+          <div className="mt-1">
+            <MentionInput
+              value={draft}
+              onChange={setDraft}
+              members={members}
+              rows={2}
+              autoFocus
+              autoGrow
+              onSubmit={save}
+              className={`${inputBase} max-h-[50vh] w-full resize-y`}
+            />
+            <div className="mt-1.5 flex items-center gap-3">
+              <button onClick={save} className={`${buttonPrimary} py-1`}>
+                Salvar
+              </button>
+              <button onClick={() => setEditing(false)} className="text-sm text-ink-2 hover:text-ink">
+                Cancelar
+              </button>
+            </div>
+          </div>
+        ) : (
+          (comment.body || images.length > 0) && (
+            <div className="mt-1 rounded-2xl rounded-tl-md bg-black/[0.04] px-3.5 py-2.5 text-[15px] leading-relaxed break-words whitespace-pre-wrap text-ink">
+              {comment.body && <RichText text={comment.body} members={members} />}
+              {images.length > 0 && (
+                <div className={`flex flex-wrap gap-2 ${comment.body ? "mt-2" : ""}`}>
+                  {images.map((img) =>
+                    imageUrls[img.id] ? (
+                      <a key={img.id} href={imageUrls[img.id]} target="_blank" rel="noopener noreferrer" title={img.name}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={imageUrls[img.id]}
+                          alt={img.name}
+                          className="max-h-64 max-w-full rounded-lg object-contain ring-1 ring-black/10"
+                        />
+                      </a>
+                    ) : (
+                      <span key={img.id} className="text-sm text-ink-3">
+                        🖼 {img.name}
+                      </span>
+                    ),
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        )}
+      </div>
+    </li>
   );
 }
 
@@ -622,10 +1173,10 @@ function ChecklistRow({
                   </option>
                 ))}
               </select>
-              <input
-                type="date"
-                value={item.due_date ?? ""}
-                onChange={(e) => onUpdate({ due_date: e.target.value || null })}
+              <DateInput
+                value={item.due_date}
+                ariaLabel="Prazo da peça"
+                onChange={(v) => onUpdate({ due_date: v })}
                 className="rounded-lg bg-black/[0.05] px-2 py-1 outline-none"
               />
             </>
@@ -717,12 +1268,23 @@ function UploadButton({ onFile, label, small }: { onFile: (f: File) => void; lab
   );
 }
 
-function Section({ title, aside, children }: { title: string; aside?: string; children: React.ReactNode }) {
+function Section({
+  title,
+  aside,
+  action,
+  children,
+}: {
+  title: string;
+  aside?: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <section>
-      <div className="mb-2 flex items-baseline justify-between">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="text-[13px] font-semibold text-ink-2">{title}</h3>
         {aside && <span className="text-xs text-ink-3 tabular-nums">{aside}</span>}
+        {action}
       </div>
       {children}
     </section>
