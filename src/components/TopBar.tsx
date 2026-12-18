@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { Profile } from "@/lib/types";
 import { displayName } from "@/lib/types";
 import { Avatar } from "./ui";
+import { NotificationBell } from "./NotificationBell";
 
 export function TopBar({ profile, children }: { profile: Profile; children?: React.ReactNode }) {
   return (
@@ -12,6 +13,7 @@ export function TopBar({ profile, children }: { profile: Profile; children?: Rea
       </Link>
       <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-sm sm:gap-1 sm:text-[15px]">{children}</nav>
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+        <NotificationBell userId={profile.id} />
         <span className="hidden text-sm text-ink/70 sm:inline">{displayName(profile)}</span>
         <Avatar profile={profile} />
         <form action="/auth/sair" method="post">

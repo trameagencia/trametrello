@@ -8,6 +8,7 @@ import {
   DragOverlay,
   PointerSensor,
   TouchSensor,
+  closestCenter,
   closestCorners,
   useDroppable,
   useSensor,
@@ -15,8 +16,15 @@ import {
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
+  type CollisionDetection,
 } from "@dnd-kit/core";
-import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -25,6 +33,7 @@ import {
   type Board,
   type CardSummary,
   type Column,
+  type Label,
   type Member,
   type Permissions,
 } from "@/lib/types";
@@ -37,12 +46,28 @@ type Props = {
   columns: Column[];
   cards: CardSummary[];
   members: Member[];
+  labels: Label[];
   permissions: Permissions;
   currentUserId: string;
   initialCardId?: string | null;
 };
 
+/** Prefixo dos ids de arrastar colunas (os cartões usam o id puro). */
+const COL = "col:";
+
 type Layout = Record<string, string[]>;
+
+/** O cartão bate com a busca? Procura no número, título, descrição, etiquetas e links. */
+function matchesSearch(card: CardSummary, query: string) {
+  const q = query.trim().toLowerCase().replace(/^#/, "");
+  if (!q) return true;
+  if (/^\d+$/.test(q) && card.number === Number(q)) return true;
+  const text = [card.title, card.description, ...card.labels, card.text_link, card.art_link, card.open_link]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return q.split(/\s+/).every((word) => text.includes(word) || cardNumber(card.number).includes(word));
+}
 
 function buildLayout(columns: Column[], cards: CardSummary[]): Layout {
   const layout: Layout = Object.fromEntries(columns.map((c) => [c.id, [] as string[]]));
@@ -52,7 +77,7 @@ function buildLayout(columns: Column[], cards: CardSummary[]): Layout {
   return layout;
 }
 
-export function BoardView({ board, columns, cards, members, permissions, currentUserId, initialCardId }: Props) {
+export function BoardView({ board, columns, cards, members, labels, permissions, currentUserId, initialCardId }: Props) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const [viewAsClient, setViewAsClient] = useState(false);
@@ -62,8 +87,12 @@ export function BoardView({ board, columns, cards, members, permissions, current
   const [showArchived, setShowArchived] = useState(false);
   const [cardMap, setCardMap] = useState(() => new Map(cards.map((c) => [c.id, c])));
   const [layout, setLayout] = useState(() => buildLayout(columns, cards));
+  const [columnList, setColumnList] = useState(columns);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const labelColors = useMemo(() => new Map(labels.map((l) => [l.name, l.color])), [labels]);
 
   // Os dados do servidor mudaram (router.refresh): recomeça a partir deles.
   const [synced, setSynced] = useState({ columns, cards });
@@ -71,7 +100,41 @@ export function BoardView({ board, columns, cards, members, permissions, current
     setSynced({ columns, cards });
     setCardMap(new Map(cards.map((c) => [c.id, c])));
     setLayout(buildLayout(columns, cards));
+    setColumnList(columns);
   }
+
+  // O endereço da página acompanha o cartão aberto, para dar para copiar e compartilhar.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (openCard) url.searchParams.set("card", openCard.id);
+    else url.searchParams.delete("card");
+    window.history.replaceState(window.history.state, "", url);
+  }, [openCard]);
+
+  // Clique numa notificação deste quadro: abre o cartão sem recarregar a página.
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const { boardId, cardId } = (e as CustomEvent<{ boardId: string; cardId: string }>).detail;
+      if (boardId !== board.id || !cardMap.has(cardId)) return;
+      e.preventDefault();
+      setOpenCard({ id: cardId });
+    };
+    window.addEventListener("trame:open-card", onOpen);
+    return () => window.removeEventListener("trame:open-card", onOpen);
+  }, [board.id, cardMap]);
+
+  // "/" ou Ctrl/⌘+K focam a busca.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]");
+      if ((e.key === "/" && !typing) || (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey))) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refresh = useCallback(() => {
@@ -101,8 +164,36 @@ export function BoardView({ board, columns, cards, members, permissions, current
     };
   }, [supabase, board.id, refresh]);
 
-  const visibleColumns = columns.filter((c) => !(viewAsClient && c.team_only));
-  const canDrag = permissions.canComment;
+  const visibleColumns = columnList.filter((c) => !(viewAsClient && c.team_only));
+  const searching = search.trim().length > 0;
+  // Durante a busca não dá para arrastar: a ordem na tela não é a ordem completa da coluna.
+  const canDrag = permissions.canComment && !searching;
+  const canDragColumns = permissions.isTeam && !viewAsClient && !searching;
+  const showTeamInfo = permissions.isTeam && !viewAsClient;
+  const visibleLayout = useMemo(() => {
+    if (!searching) return layout;
+    return Object.fromEntries(
+      Object.entries(layout).map(([col, ids]) => [col, ids.filter((id) => {
+        const c = cardMap.get(id);
+        return c ? matchesSearch(c, search) : false;
+      })]),
+    );
+  }, [layout, cardMap, search, searching]);
+  const matchCount = searching ? visibleColumns.reduce((n, c) => n + (visibleLayout[c.id]?.length ?? 0), 0) : 0;
+
+  // Ao arrastar uma coluna, só as outras colunas contam como alvo.
+  const collision: CollisionDetection = useCallback((args) => {
+    if (String(args.active.id).startsWith(COL)) {
+      return closestCenter({
+        ...args,
+        droppableContainers: args.droppableContainers.filter((c) => String(c.id).startsWith(COL)),
+      });
+    }
+    return closestCorners({
+      ...args,
+      droppableContainers: args.droppableContainers.filter((c) => !String(c.id).startsWith(COL)),
+    });
+  }, []);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -120,6 +211,7 @@ export function BoardView({ board, columns, cards, members, permissions, current
 
   function onDragOver(e: DragOverEvent) {
     const activeId = String(e.active.id);
+    if (activeId.startsWith(COL)) return;
     const overId = e.over ? String(e.over.id) : null;
     if (!overId) return;
     const from = columnOf(activeId);
@@ -134,10 +226,27 @@ export function BoardView({ board, columns, cards, members, permissions, current
     });
   }
 
+  async function onColumnDragEnd(activeId: string, overId: string | null) {
+    if (!overId || activeId === overId) return;
+    const ids = columnList.map((c) => COL + c.id);
+    const from = ids.indexOf(activeId);
+    const to = ids.indexOf(overId);
+    if (from < 0 || to < 0) return;
+    const next = arrayMove(columnList, from, to);
+    const position = positionBetween(next[to - 1]?.position, next[to + 1]?.position);
+    const moved = { ...next[to], position };
+    next[to] = moved;
+    setColumnList(next);
+    const { error } = await supabase.from("columns").update({ position }).eq("id", moved.id);
+    if (error) setError(error.message);
+    refresh();
+  }
+
   async function onDragEnd(e: DragEndEvent) {
     setDraggingId(null);
     const activeId = String(e.active.id);
     const overId = e.over ? String(e.over.id) : null;
+    if (activeId.startsWith(COL)) return onColumnDragEnd(activeId, overId);
     const col = columnOf(activeId);
     if (!col || !overId) return;
 
@@ -173,7 +282,7 @@ export function BoardView({ board, columns, cards, members, permissions, current
   async function addColumn() {
     const name = prompt("Nome da nova coluna");
     if (!name?.trim()) return;
-    const last = columns[columns.length - 1];
+    const last = columnList[columnList.length - 1];
     const { error } = await supabase
       .from("columns")
       .insert({ board_id: board.id, name: name.trim(), position: positionBetween(last?.position) });
@@ -211,6 +320,32 @@ export function BoardView({ board, columns, cards, members, permissions, current
             ))}
           </div>
         )}
+        <div className="relative order-last w-full sm:order-none sm:w-64">
+          <svg
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            aria-hidden
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" strokeLinecap="round" />
+          </svg>
+          <input
+            ref={searchRef}
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => e.key === "Escape" && setSearch("")}
+            placeholder="Buscar cartões…"
+            title="Busca por número, título, descrição, etiqueta ou link"
+            aria-label="Buscar cartões"
+            className="w-full rounded-full bg-black/[0.05] py-1.5 pr-3 pl-8 text-sm outline-none transition placeholder:text-ink-3 focus:bg-white focus:ring-4 focus:ring-accent/15"
+          />
+        </div>
         <Link href={`/calendario?quadro=${board.id}`} className={`${buttonSecondary} py-1.5`}>
           Calendário
         </Link>
@@ -219,8 +354,16 @@ export function BoardView({ board, columns, cards, members, permissions, current
         </button>
       </div>
 
-      {(viewAsClient || error) && (
+      {(viewAsClient || error || searching) && (
         <div className="flex items-center gap-3 px-4 pb-2 text-sm sm:px-6">
+          {searching && (
+            <span className="text-ink-2">
+              {matchCount === 0 ? "Nenhum cartão encontrado." : `${matchCount} ${matchCount === 1 ? "cartão encontrado" : "cartões encontrados"}.`}{" "}
+              <button onClick={() => setSearch("")} className="font-medium text-accent hover:underline">
+                Limpar busca
+              </button>
+            </span>
+          )}
           {viewAsClient && <span className="text-ink-2">As colunas só da equipe estão escondidas, como o cliente vê.</span>}
           {error && (
             <button onClick={() => setError(null)} className="ml-auto rounded-full bg-[#ff3b30] px-3 py-1 text-white">
@@ -233,31 +376,37 @@ export function BoardView({ board, columns, cards, members, permissions, current
       <DndContext
         id={`dnd-${board.id}`}
         sensors={sensors}
-        collisionDetection={closestCorners}
+        collisionDetection={collision}
         onDragStart={onDragStart}
         onDragOver={onDragOver}
         onDragEnd={onDragEnd}
         onDragCancel={() => {
           setDraggingId(null);
-          setLayout(buildLayout(columns, [...cardMap.values()]));
+          setLayout(buildLayout(columnList, [...cardMap.values()]));
         }}
       >
         <div className="scroll-soft flex flex-1 items-start gap-4 overflow-x-auto px-4 pb-6 sm:px-6">
-          {visibleColumns.map((column) => (
-            <ColumnView
-              key={column.id}
-              column={column}
-              cardIds={layout[column.id] ?? []}
-              cardMap={cardMap}
-              members={members}
-              permissions={permissions}
-              canDrag={canDrag}
-              onOpen={(id) => setOpenCard({ id })}
-              onToggleComplete={toggleComplete}
-              onChanged={refresh}
-              onError={setError}
-            />
-          ))}
+          <SortableContext items={visibleColumns.map((c) => COL + c.id)} strategy={horizontalListSortingStrategy}>
+            {visibleColumns.map((column) => (
+              <ColumnView
+                key={column.id}
+                column={column}
+                cardIds={visibleLayout[column.id] ?? []}
+                cardMap={cardMap}
+                members={members}
+                labelColors={labelColors}
+                showTeamInfo={showTeamInfo}
+                permissions={permissions}
+                canDrag={canDrag}
+                canDragColumn={canDragColumns}
+                searching={searching}
+                onOpen={(id) => setOpenCard({ id })}
+                onToggleComplete={toggleComplete}
+                onChanged={refresh}
+                onError={setError}
+              />
+            ))}
+          </SortableContext>
           {permissions.isTeam && !viewAsClient && (
             <button
               onClick={addColumn}
@@ -269,7 +418,18 @@ export function BoardView({ board, columns, cards, members, permissions, current
         </div>
         <DragOverlay>
           {draggingId && cardMap.get(draggingId) ? (
-            <CardTile card={cardMap.get(draggingId)!} members={members} dragging canComplete={false} />
+            <CardTile
+              card={cardMap.get(draggingId)!}
+              members={members}
+              labelColors={labelColors}
+              showTeamInfo={showTeamInfo}
+              dragging
+              canComplete={false}
+            />
+          ) : draggingId?.startsWith(COL) ? (
+            <div className="h-24 w-[280px] rotate-[1.5deg] rounded-2xl bg-[#ebebf0] px-3.5 pt-3 text-[15px] font-semibold text-ink shadow-[0_12px_32px_rgba(0,0,0,0.18)]">
+              {columnList.find((c) => COL + c.id === draggingId)?.name}
+            </div>
           ) : null}
         </DragOverlay>
       </DndContext>
@@ -287,11 +447,14 @@ export function BoardView({ board, columns, cards, members, permissions, current
       {modalCard && (
         <CardModal
           card={modalCard}
-          columns={columns.filter((c) => permissions.isTeam || !c.team_only)}
+          columns={columnList.filter((c) => permissions.isTeam || !c.team_only)}
           members={members}
+          labels={labels}
           permissions={permissions}
+          showTeamInfo={showTeamInfo}
           currentUserId={currentUserId}
           onClose={() => setOpenCard(null)}
+          onOpenCard={(id) => setOpenCard({ id })}
           onChanged={() => {
             refresh();
             if (openCard?.archived) setOpenCard(null);
@@ -307,8 +470,12 @@ function ColumnView({
   cardIds,
   cardMap,
   members,
+  labelColors,
+  showTeamInfo,
   permissions,
   canDrag,
+  canDragColumn,
+  searching,
   onOpen,
   onToggleComplete,
   onChanged,
@@ -318,8 +485,12 @@ function ColumnView({
   cardIds: string[];
   cardMap: Map<string, CardSummary>;
   members: Member[];
+  labelColors: Map<string, string>;
+  showTeamInfo: boolean;
   permissions: Permissions;
   canDrag: boolean;
+  canDragColumn: boolean;
+  searching: boolean;
   onOpen: (id: string) => void;
   onToggleComplete: (card: CardSummary, done: boolean) => void;
   onChanged: () => void;
@@ -327,6 +498,15 @@ function ColumnView({
 }) {
   const supabase = useMemo(() => createClient(), []);
   const { setNodeRef } = useDroppable({ id: column.id });
+  const {
+    attributes: colAttributes,
+    listeners: colListeners,
+    setNodeRef: setColumnRef,
+    setActivatorNodeRef: setColumnHandleRef,
+    transform: colTransform,
+    transition: colTransition,
+    isDragging: colDragging,
+  } = useSortable({ id: COL + column.id, disabled: !canDragColumn });
   const [adding, setAdding] = useState(false);
   const [title, setTitle] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -368,15 +548,23 @@ function ColumnView({
 
   return (
     <section
+      ref={setColumnRef}
+      style={{ transform: CSS.Translate.toString(colTransform), transition: colTransition }}
       className={`flex max-h-full w-[280px] shrink-0 flex-col rounded-2xl ${
         column.team_only ? "bg-[#fff6cc]/80 ring-1 ring-[#e6c200]/40" : "bg-[#ebebf0]/80"
-      }`}
+      } ${colDragging ? "opacity-40" : ""}`}
     >
-      <header className="relative flex items-center gap-2 px-3.5 pt-3 pb-1.5">
+      <header
+        ref={setColumnHandleRef}
+        {...(canDragColumn ? { ...colAttributes, ...colListeners } : {})}
+        title={canDragColumn ? "Arraste para mudar a coluna de lugar" : undefined}
+        className={`relative flex items-center gap-2 px-3.5 pt-3 pb-1.5 ${canDragColumn ? "cursor-grab active:cursor-grabbing" : ""}`}
+      >
         <h2 className="flex-1 truncate text-[15px] font-semibold text-ink">{column.name}</h2>
         <span className="rounded-full bg-black/[0.06] px-2 py-0.5 text-xs font-medium text-ink-2 tabular-nums">{cardIds.length}</span>
         {permissions.isTeam && (
           <button
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={() => setMenuOpen((v) => !v)}
             className="rounded-full px-2 py-0.5 text-ink-2 transition hover:bg-black/5 hover:text-ink"
             aria-label="Opções da coluna"
@@ -386,8 +574,8 @@ function ColumnView({
         )}
         {menuOpen && (
           <>
-            <div className="fixed inset-0 z-10" onClick={() => setMenuOpen(false)} />
-            <div className="absolute top-10 right-2 z-20 w-60 overflow-hidden rounded-xl border border-line bg-white/95 py-1 text-sm shadow-xl backdrop-blur">
+            <div className="fixed inset-0 z-10" onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenuOpen(false)} />
+            <div onPointerDown={(e) => e.stopPropagation()} className="absolute top-10 right-2 z-20 w-60 overflow-hidden rounded-xl border border-line bg-white/95 py-1 text-sm shadow-xl backdrop-blur">
               <button onClick={rename} className="block w-full px-3.5 py-2 text-left hover:bg-black/[0.04]">
                 Renomear
               </button>
@@ -420,6 +608,8 @@ function ColumnView({
                 key={id}
                 card={card}
                 members={members}
+                labelColors={labelColors}
+                showTeamInfo={showTeamInfo}
                 disabled={!canDrag}
                 canComplete={permissions.canComment}
                 onOpen={() => onOpen(id)}
@@ -431,6 +621,7 @@ function ColumnView({
       </div>
 
       {permissions.canEdit &&
+        !searching &&
         (adding ? (
           <form onSubmit={addCard} className="px-2 pb-2.5">
             <textarea
@@ -467,6 +658,8 @@ function ColumnView({
 function SortableCard({
   card,
   members,
+  labelColors,
+  showTeamInfo,
   disabled,
   canComplete,
   onOpen,
@@ -474,6 +667,8 @@ function SortableCard({
 }: {
   card: CardSummary;
   members: Member[];
+  labelColors: Map<string, string>;
+  showTeamInfo: boolean;
   disabled: boolean;
   canComplete: boolean;
   onOpen: () => void;
@@ -491,7 +686,14 @@ function SortableCard({
       {...listeners}
       onClick={onOpen}
     >
-      <CardTile card={card} members={members} canComplete={canComplete} onToggleComplete={onToggleComplete} />
+      <CardTile
+        card={card}
+        members={members}
+        labelColors={labelColors}
+        showTeamInfo={showTeamInfo}
+        canComplete={canComplete}
+        onToggleComplete={onToggleComplete}
+      />
     </div>
   );
 }
@@ -499,12 +701,16 @@ function SortableCard({
 function CardTile({
   card,
   members,
+  labelColors,
+  showTeamInfo,
   dragging,
   canComplete,
   onToggleComplete,
 }: {
   card: CardSummary;
   members: Member[];
+  labelColors: Map<string, string>;
+  showTeamInfo: boolean;
   dragging?: boolean;
   canComplete: boolean;
   onToggleComplete?: (done: boolean) => void;
@@ -512,6 +718,9 @@ function CardTile({
   const completed = !!card.completed_at;
   const overdue = !completed && card.due_date && card.due_date < new Date().toISOString().slice(0, 10);
   const allDone = card.checklist_total > 0 && card.checklist_done === card.checklist_total;
+  // Data de criação é só da equipe: o cliente não vê.
+  const showStart = showTeamInfo && !!card.start_date;
+  const hasLinks = !!(card.text_link || card.art_link || card.open_link);
   return (
     <article
       className={`group cursor-pointer rounded-xl bg-white p-3 text-sm shadow-[0_1px_2px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.05)] transition hover:shadow-[0_4px_14px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.06)] ${
@@ -521,7 +730,7 @@ function CardTile({
       {card.labels.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1">
           {card.labels.map((l) => (
-            <LabelChip key={l} label={l} />
+            <LabelChip key={l} label={l} color={labelColors.get(l)} />
           ))}
         </div>
       )}
@@ -544,11 +753,11 @@ function CardTile({
           {card.title}
         </p>
       </div>
-      {(card.start_date || card.due_date || card.checklist_total > 0 || card.comment_count > 0 || card.attachment_count > 0 || card.assignee_ids.length > 0) && (
+      {(showStart || card.due_date || hasLinks || card.checklist_total > 0 || card.comment_count > 0 || card.attachment_count > 0 || card.assignee_ids.length > 0) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-ink-2">
-          {card.start_date && !completed && (
-            <span className="rounded-full px-2 py-0.5 font-medium text-ink-2 ring-1 ring-black/10 ring-inset" title="Criação">
-              Criação {formatDate(card.start_date)}
+          {showStart && !completed && (
+            <span className="rounded-full px-2 py-0.5 font-medium text-ink-2 ring-1 ring-black/10 ring-inset" title="Criação (só a equipe vê)">
+              Criação {formatDate(card.start_date!)}
             </span>
           )}
           {card.due_date && (
@@ -568,6 +777,7 @@ function CardTile({
           )}
           {card.comment_count > 0 && <span className="px-1">💬 {card.comment_count}</span>}
           {card.attachment_count > 0 && <span className="px-1">📎 {card.attachment_count}</span>}
+          {hasLinks && <span className="px-1" title="Tem links">🔗</span>}
           <span className="ml-auto flex -space-x-1.5">
             {card.assignee_ids.map((id) => {
               const m = members.find((m) => m.user_id === id);

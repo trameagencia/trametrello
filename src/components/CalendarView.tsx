@@ -42,7 +42,18 @@ function monthGrid(year: number, month: number) {
 }
 
 /** Calendário geral: datas de criação, deadlines do cliente e prazos das peças de todos os quadros. */
-export function CalendarView({ boards, events, initialBoardId }: { boards: Board[]; events: CalendarEvent[]; initialBoardId: string | null }) {
+export function CalendarView({
+  boards,
+  events,
+  initialBoardId,
+  showStart = true,
+}: {
+  boards: Board[];
+  events: CalendarEvent[];
+  initialBoardId: string | null;
+  /** Datas de criação são só da equipe: cliente não vê o filtro nem a legenda. */
+  showStart?: boolean;
+}) {
   const today = isoDay(new Date());
   const [cursor, setCursor] = useState(() => {
     const now = new Date();
@@ -109,7 +120,7 @@ export function CalendarView({ boards, events, initialBoardId }: { boards: Board
 
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <div className="flex rounded-full bg-black/[0.05] p-0.5 text-sm" role="tablist" aria-label="Tipo de data">
-            {FILTERS.map((f) => (
+            {FILTERS.filter((f) => showStart || f.value !== "start").map((f) => (
               <button
                 key={f.value}
                 role="tab"
@@ -136,7 +147,7 @@ export function CalendarView({ boards, events, initialBoardId }: { boards: Board
               </option>
             ))}
           </select>
-          <Legend />
+          <Legend showStart={showStart} />
         </div>
 
         <div className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_2px_rgba(0,0,0,0.06),0_0_0_0.5px_rgba(0,0,0,0.05)]">
@@ -226,12 +237,14 @@ export function CalendarView({ boards, events, initialBoardId }: { boards: Board
   );
 }
 
-function Legend() {
+function Legend({ showStart }: { showStart: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-3 text-xs text-ink-2">
-      <span className="flex items-center gap-1.5">
-        <span className="h-2.5 w-2.5 rounded-full border-[1.5px] border-ink-3" /> Criação
-      </span>
+      {showStart && (
+        <span className="flex items-center gap-1.5">
+          <span className="h-2.5 w-2.5 rounded-full border-[1.5px] border-ink-3" /> Criação
+        </span>
+      )}
       <span className="flex items-center gap-1.5">
         <span className="h-2.5 w-2.5 rounded-full bg-ink-3" /> Deadline do cliente
       </span>

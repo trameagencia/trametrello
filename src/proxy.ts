@@ -26,7 +26,8 @@ export async function proxy(request: NextRequest) {
   if (!data.user && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    url.search = "";
+    // Guarda para onde a pessoa ia (ex.: link de um cartão) e volta para lá depois do login.
+    url.search = path === "/" ? "" : `?next=${encodeURIComponent(path + request.nextUrl.search)}`;
     return NextResponse.redirect(url);
   }
   return response;
