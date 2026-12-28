@@ -91,6 +91,8 @@ export function describeNotification(n: Pick<Notification, "kind" | "data">): st
       return `marcou ${quote(d.item)} como pronta em`;
     case "item_undone":
       return `desmarcou ${quote(d.item)} em`;
+    case "client_created":
+      return "abriu uma nova demanda:";
     default:
       return "atualizou";
   }

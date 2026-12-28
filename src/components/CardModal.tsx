@@ -75,6 +75,8 @@ export function CardModal({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { canEdit, canComment, isTeam } = permissions;
+  // Cliente que comenta edita o conteúdo dos cartões que ele mesmo criou.
+  const canEditContent = canEdit || (canComment && !!card.created_by && card.created_by === currentUserId);
   const archived = !!card.archived_at;
   const completed = !!card.completed_at;
 
@@ -273,7 +275,7 @@ export function CardModal({
             <div className="text-[13px] font-semibold text-ink-3 tabular-nums">Comunicação {cardNumber(card.number)}</div>
             <EditableText
               value={card.title}
-              disabled={!canEdit}
+              disabled={!canEditContent}
               className="w-full text-[22px] leading-tight font-semibold tracking-tight text-ink"
               onSave={(title) => title.trim() && updateCard({ title: title.trim() })}
             />
@@ -337,16 +339,16 @@ export function CardModal({
               <DescriptionEditor
                 value={card.description}
                 members={members}
-                canEdit={canEdit}
+                canEdit={canEditContent}
                 onSave={(description) => updateCard({ description })}
               />
             </Section>
 
             <Section title="Links">
               <div className="space-y-2">
-                <LinkField label="Link do texto" value={card.text_link} canEdit={canEdit} onSave={(v) => updateCard({ text_link: v })} />
-                <LinkField label="Link da arte" value={card.art_link} canEdit={canEdit} onSave={(v) => updateCard({ art_link: v })} />
-                <LinkField label="Link aberto" value={card.open_link} canEdit={canEdit} onSave={(v) => updateCard({ open_link: v })} />
+                <LinkField label="Link do texto" value={card.text_link} canEdit={canEditContent} onSave={(v) => updateCard({ text_link: v })} />
+                <LinkField label="Link da arte" value={card.art_link} canEdit={canEditContent} onSave={(v) => updateCard({ art_link: v })} />
+                <LinkField label="Link aberto" value={card.open_link} canEdit={canEditContent} onSave={(v) => updateCard({ open_link: v })} />
               </div>
             </Section>
 
@@ -366,14 +368,14 @@ export function CardModal({
                       item={item}
                       members={members}
                       attachments={attachments.filter((a) => a.checklist_item_id === item.id)}
-                      canEdit={canEdit}
+                      canEdit={canEditContent}
                       canComment={canComment}
                       onToggle={(done) => run(supabase.rpc("toggle_checklist_item", { p_item: item.id, p_done: done }))}
                       onUpdate={(patch) => run(supabase.from("checklist_items").update(patch).eq("id", item.id))}
                       onDelete={() => run(supabase.from("checklist_items").delete().eq("id", item.id))}
                       onUpload={(file) => upload(file, item.id)}
                       onDownload={download}
-                      onAddSub={canEdit ? (title) => addItem(title, item.id) : undefined}
+                      onAddSub={canEditContent ? (title) => addItem(title, item.id) : undefined}
                     />
                     {childrenOf(item.id).length > 0 && (
                       <ul className="ml-7 space-y-1 border-l border-line pl-3">
@@ -383,7 +385,7 @@ export function CardModal({
                               item={sub}
                               members={members}
                               attachments={attachments.filter((a) => a.checklist_item_id === sub.id)}
-                              canEdit={canEdit}
+                              canEdit={canEditContent}
                               canComment={canComment}
                               small
                               onToggle={(done) => run(supabase.rpc("toggle_checklist_item", { p_item: sub.id, p_done: done }))}
@@ -399,7 +401,7 @@ export function CardModal({
                   </li>
                 ))}
               </ul>
-              {canEdit && <AddInline placeholder="Nova peça (ex.: Arte feed 1080×1350)" button="Adicionar" onAdd={(title) => addItem(title, null)} />}
+              {canEditContent && <AddInline placeholder="Nova peça (ex.: Arte feed 1080×1350)" button="Adicionar" onAdd={(title) => addItem(title, null)} />}
             </Section>
 
             <Section title="Anexos">
@@ -522,7 +524,7 @@ export function CardModal({
                 <DateField
                   label="Deadline do cliente"
                   value={card.due_date}
-                  disabled={!canEdit}
+                  disabled={!canEditContent}
                   onChange={(v) => updateCard({ due_date: v })}
                 />
               </div>

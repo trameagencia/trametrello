@@ -29,7 +29,7 @@ export function AccessSelect({ defaultValue = "comment" }: { defaultValue?: stri
   return (
     <select name="access" defaultValue={defaultValue} className="rounded-xl bg-black/[0.05] px-3 py-2 text-sm outline-none">
       <option value="edit">Pode editar</option>
-      <option value="comment">Comenta e move</option>
+      <option value="comment">Cria demandas, comenta e move</option>
       <option value="view">Só vê</option>
     </select>
   );

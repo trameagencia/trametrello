@@ -7,7 +7,7 @@ import { cancelInvite, removeMember, updateMember } from "./actions";
 import { AccessSelect, InviteForm } from "./InviteForm";
 import { BoardSettings } from "./BoardSettings";
 
-const ACCESS_LABEL = { edit: "Pode editar", comment: "Comenta e move", view: "Só vê" } as const;
+const ACCESS_LABEL = { edit: "Pode editar", comment: "Cria demandas, comenta e move", view: "Só vê" } as const;
 
 export default async function MembersPage({ params }: PageProps<"/b/[boardId]/membros">) {
   const { boardId } = await params;
