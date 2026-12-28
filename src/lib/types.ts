@@ -41,6 +41,7 @@ export type Card = {
   text_link: string | null;
   art_link: string | null;
   open_link: string | null;
+  created_by: string | null;
   archived_at: string | null;
   completed_at: string | null;
 };
@@ -130,12 +131,14 @@ export type Permissions = {
   isTeam: boolean;
   canEdit: boolean;
   canComment: boolean;
+  /** Pode criar cartões (equipe e clientes que comentam ou editam). */
+  canCreate: boolean;
 };
 
 export function permissionsFor(isAdmin: boolean, member?: { kind: MemberKind; access: Access }): Permissions {
-  if (isAdmin || member?.kind === "team") return { isTeam: true, canEdit: true, canComment: true };
+  if (isAdmin || member?.kind === "team") return { isTeam: true, canEdit: true, canComment: true, canCreate: true };
   const access = member?.access ?? "view";
-  return { isTeam: false, canEdit: access === "edit", canComment: access !== "view" };
+  return { isTeam: false, canEdit: access === "edit", canComment: access !== "view", canCreate: access !== "view" };
 }
 
 export function displayName(p?: Pick<Profile, "email" | "full_name"> | null) {

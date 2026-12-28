@@ -515,15 +515,24 @@ function ColumnView({
     e.preventDefault();
     if (!title.trim()) return;
     const last = cardMap.get(cardIds[cardIds.length - 1]);
-    const { error } = await supabase.from("cards").insert({
-      board_id: column.board_id,
-      column_id: column.id,
-      title: title.trim(),
-      position: positionBetween(last?.position),
-    });
+    const { data, error } = await supabase
+      .from("cards")
+      .insert({
+        board_id: column.board_id,
+        column_id: column.id,
+        title: title.trim(),
+        position: positionBetween(last?.position),
+      })
+      .select("id")
+      .single();
     if (error) onError(error.message);
     setTitle("");
     onChanged();
+    // Cliente abre o cartão na hora para colocar descrição, links e arquivos.
+    if (data && !permissions.isTeam) {
+      setAdding(false);
+      onOpen(data.id);
+    }
   }
 
   async function updateColumn(patch: Partial<Column>) {
@@ -620,7 +629,7 @@ function ColumnView({
         </SortableContext>
       </div>
 
-      {permissions.canEdit &&
+      {permissions.canCreate &&
         !searching &&
         (adding ? (
           <form onSubmit={addCard} className="px-2 pb-2.5">
@@ -632,7 +641,7 @@ function ColumnView({
                 if (e.key === "Enter" && !e.shiftKey) addCard(e);
                 if (e.key === "Escape") setAdding(false);
               }}
-              placeholder="Título do cartão"
+              placeholder={permissions.isTeam ? "Título do cartão" : "Título da demanda"}
               className="w-full resize-none rounded-xl border-0 bg-white p-2.5 text-sm shadow-[0_1px_2px_rgba(0,0,0,0.08)] outline-none focus:ring-4 focus:ring-accent/15"
               rows={2}
             />
@@ -648,7 +657,7 @@ function ColumnView({
             onClick={() => setAdding(true)}
             className="mx-2 mb-2.5 rounded-xl px-2.5 py-2 text-left text-sm text-ink-2 transition hover:bg-black/[0.05] hover:text-ink"
           >
-            + Adicionar cartão
+            {permissions.isTeam ? "+ Adicionar cartão" : "+ Nova demanda"}
           </button>
         ))}
     </section>
