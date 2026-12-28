@@ -4,7 +4,7 @@ import { Avatar, buttonSecondary } from "@/components/ui";
 import { requireProfile } from "@/lib/supabase/server";
 import { displayName, type Board, type Member } from "@/lib/types";
 import { cancelInvite, removeMember, updateMember } from "./actions";
-import { AccessSelect, InviteForm } from "./InviteForm";
+import { AccessSelect, InviteForm, SetPasswordForm } from "./InviteForm";
 import { BoardSettings } from "./BoardSettings";
 
 const ACCESS_LABEL = { edit: "Pode editar", comment: "Cria demandas, comenta e move", view: "Só vê" } as const;
@@ -58,6 +58,7 @@ export default async function MembersPage({ params }: PageProps<"/b/[boardId]/me
                 <AccessSelect defaultValue={m.access} />
                 <button className={`${buttonSecondary}`}>Salvar</button>
               </form>
+              {profile.is_admin && m.user_id !== profile.id && <SetPasswordForm boardId={b.id} userId={m.user_id} />}
               {m.user_id !== profile.id && (
                 <form action={removeMember.bind(null, b.id, m.user_id)}>
                   <button className="text-sm text-[#d70015] hover:underline">Remover</button>

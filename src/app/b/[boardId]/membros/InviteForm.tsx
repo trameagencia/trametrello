@@ -1,6 +1,6 @@
 "use client";
 import { useActionState, useState } from "react";
-import { inviteMember, type InviteState } from "./actions";
+import { inviteMember, setMemberPassword, type InviteState } from "./actions";
 import { buttonPrimary, inputBase } from "@/components/ui";
 
 export function InviteForm({ boardId }: { boardId: string }) {
@@ -20,7 +20,50 @@ export function InviteForm({ boardId }: { boardId: string }) {
           {pending ? "Convidando…" : "Convidar"}
         </button>
       </div>
+      <input
+        name="password"
+        type="text"
+        autoComplete="off"
+        minLength={8}
+        placeholder="Senha provisória (opcional, mínimo 8 caracteres)"
+        className={`${inputBase} w-full`}
+      />
+      <p className="text-xs text-ink-3">
+        Com senha provisória, a conta é criada na hora e a pessoa entra com e-mail e senha, sem esperar e-mail nenhum.
+      </p>
       {state && <p className={`text-sm ${state.ok ? "text-[#1a7f37]" : "text-[#d70015]"}`}>{state.message}</p>}
+    </form>
+  );
+}
+
+/** Só para administradores: define uma nova senha para um membro. */
+export function SetPasswordForm({ boardId, userId }: { boardId: string; userId: string }) {
+  const [open, setOpen] = useState(false);
+  const [state, action, pending] = useActionState<InviteState, FormData>(setMemberPassword.bind(null, boardId, userId), null);
+  if (!open)
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="text-sm text-ink-2 hover:text-ink hover:underline">
+        Definir senha
+      </button>
+    );
+  return (
+    <form action={action} className="flex w-full flex-wrap items-center gap-2">
+      <input
+        name="password"
+        type="text"
+        autoComplete="off"
+        required
+        minLength={8}
+        placeholder="Nova senha (mínimo 8)"
+        className={`${inputBase} flex-1 py-1.5`}
+      />
+      <button disabled={pending} className={buttonPrimary}>
+        {pending ? "Salvando…" : "Salvar senha"}
+      </button>
+      <button type="button" onClick={() => setOpen(false)} className="text-sm text-ink-2 hover:underline">
+        Fechar
+      </button>
+      {state && <p className={`w-full text-sm ${state.ok ? "text-[#1a7f37]" : "text-[#d70015]"}`}>{state.message}</p>}
     </form>
   );
 }
