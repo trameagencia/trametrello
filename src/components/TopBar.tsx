@@ -14,8 +14,10 @@ export function TopBar({ profile, children }: { profile: Profile; children?: Rea
       <nav className="flex min-w-0 flex-1 items-center gap-0.5 text-sm sm:gap-1 sm:text-[15px]">{children}</nav>
       <div className="flex shrink-0 items-center gap-2 sm:gap-3">
         <NotificationBell userId={profile.id} />
-        <span className="hidden text-sm text-ink/70 sm:inline">{displayName(profile)}</span>
-        <Avatar profile={profile} />
+        <Link href="/conta" title="Minha conta e senha" className="flex items-center gap-2 rounded-full transition hover:opacity-80">
+          <span className="hidden text-sm text-ink/70 sm:inline">{displayName(profile)}</span>
+          <Avatar profile={profile} />
+        </Link>
         <form action="/auth/sair" method="post">
           <button className="rounded-full px-2 py-1.5 text-sm text-ink/70 transition sm:px-3 hover:bg-black/5 hover:text-ink">Sair</button>
         </form>
